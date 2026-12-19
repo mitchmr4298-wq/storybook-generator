@@ -2,15 +2,18 @@ import io
 import json
 import random
 import string
+import urllib.parse
+import requests
 import streamlit as st
+from PIL import Image
 from google import genai
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 from reportlab.lib import colors
-from reportlab.lib.utils import simpleSplit
+from reportlab.lib.utils import simpleSplit, ImageReader
 
 st.set_page_config(page_title="Custom Storybook PDF Factory", page_icon="📚")
-st.title("📚 Custom Storybook & Activity PDF Factory")
+st.title("📚 Custom Storybook & Coloring PDF Factory")
 st.caption("Para sa Gumroad, Raket.ph & Etsy Digital Products")
 
 api_key = st.text_input("🔑 Google Gemini API Key (Libre sa Google AI Studio):", type="password")
@@ -32,6 +35,7 @@ with col2:
 
 moral = st.text_input("Moral Lesson:", value="Being brave, kind, and helping others")
 author_name = st.text_input("Brand / Author Name sa Cover:", value="Little Wonders Press")
+include_art = st.checkbox("🎨 I-generate ang Black & White Coloring Art sa matag Chapter (100% Libre)", value=True)
 
 def generate_story_chapters(key, name, child_age, story_theme, lesson, lang):
     client = genai.Client(api_key=key)
@@ -46,6 +50,7 @@ def generate_story_chapters(key, name, child_age, story_theme, lesson, lang):
     Return ONLY a valid JSON array of 5 objects. Each object must have exact keys:
     "title": short chapter title without 'Chapter 1:' prefix (max 35 characters)
     "story": 2 engaging paragraphs (around 90 to 120 words total)
+    "art_prompt": simple visual description of the scene for a kids coloring book page (e.g. 'cute baby triceratops dinosaur in a jungle with big leaves')
     """
     response = client.models.generate_content(
         model="gemini-3.5-flash-lite",
@@ -55,7 +60,21 @@ def generate_story_chapters(key, name, child_age, story_theme, lesson, lang):
     data = json.loads(response.text.strip())
     return data[:5]
 
-def build_pdf(name, child_age, story_theme, author, chapters, lang):
+def fetch_coloring_image(scene_desc, seed_num):
+    try:
+        full_prompt = f"children coloring book page, {scene_desc}, clean bold black outlines on pure white background, cute cartoon line art, no shading, no grayscale, simple shapes for kids to color"
+        encoded = urllib.parse.quote(full_prompt)
+        domain = ["image", "pollinations", "ai"].join(".") if False else ".".join(["image", "pollinations", "ai"])
+        url = f"https://{domain}/prompt/{encoded}?width=800&height=480&seed={seed_num}&nologo=true"
+        resp = requests.get(url, timeout=25)
+        if resp.status_code == 200:
+            img = Image.open(io.BytesIO(resp.content)).convert("RGB")
+            return ImageReader(img)
+    except Exception:
+        pass
+    return None
+
+def build_pdf(name, child_age, story_theme, author, chapters, lang, use_art):
     buffer = io.BytesIO()
     c = canvas.Canvas(buffer, pagesize=A4)
     width, height = A4
@@ -71,32 +90,33 @@ def build_pdf(name, child_age, story_theme, author, chapters, lang):
     c.setFillColor(colors.HexColor("#facc15"))
     c.setFont("Helvetica-Bold", 26)
     title_top = "THE MAGICAL ADVENTURE OF" if "English" in lang else "ANG MAHIWAGANG KWENTO NI"
-    c.drawCentredString(width / 2, height - 180, title_top)
+    c.drawCentredString(width / 2, height - 160, title_top)
 
     c.setFillColor(colors.white)
     c.setFont("Helvetica-Bold", 46)
-    c.drawCentredString(width / 2, height - 250, name.upper())
+    c.drawCentredString(width / 2, height - 225, name.upper())
 
     c.setFillColor(colors.HexColor("#93c5fd"))
     c.setFont("Helvetica-Oblique", 18)
-    c.drawCentredString(width / 2, height - 310, f"A {story_theme} Story")
+    c.drawCentredString(width / 2, height - 275, f"A {story_theme} Story & Coloring Book")
 
     c.setFillColor(colors.HexColor("#fbbf24"))
-    c.circle(width / 2, height / 2 - 20, 75, fill=1, stroke=0)
+    c.circle(width / 2, height / 2 - 10, 75, fill=1, stroke=0)
     c.setFillColor(colors.HexColor("#1e3a8a"))
     c.setFont("Helvetica-Bold", 16)
-    c.drawCentredString(width / 2, height / 2 - 15, "SPECIALLY MADE")
-    c.drawCentredString(width / 2, height / 2 - 35, f"FOR AGE {child_age}")
+    c.drawCentredString(width / 2, height / 2 - 5, "SPECIALLY MADE")
+    c.drawCentredString(width / 2, height / 2 - 25, f"FOR AGE {child_age}")
 
     c.setFillColor(colors.white)
     c.setFont("Helvetica", 14)
     c.drawCentredString(width / 2, 80, f"Published by {author}")
     c.showPage()
 
-    # --- STORY CHAPTER PAGES ---
+    # --- STORY + COLORING CHAPTER PAGES ---
     for idx, chap in enumerate(chapters, start=1):
         chap_title = str(chap.get("title", f"Part {idx}")).strip()
         body_text = str(chap.get("story", "")).strip()
+        art_desc = str(chap.get("art_prompt", f"{story_theme} cute cartoon scene")).strip()
 
         c.setFillColor(colors.HexColor("#fffbeb"))
         c.rect(0, 0, width, height, fill=1, stroke=0)
@@ -112,20 +132,25 @@ def build_pdf(name, child_age, story_theme, author, chapters, lang):
         c.setFont("Helvetica-Bold", 22)
         c.drawCentredString(width / 2, height - 115, chap_title[:42])
 
-        # Coloring & Drawing Frame
+        # Coloring Box (With Real AI Line Art!)
+        box_x, box_y, box_w, box_h = 75, height - 375, width - 150, 230
         c.setFillColor(colors.white)
-        c.setStrokeColor(colors.HexColor("#94a3b8"))
-        c.setLineWidth(1.5)
-        c.rect(75, height - 360, width - 150, 210, fill=1, stroke=1)
-        c.setFillColor(colors.HexColor("#64748b"))
-        c.setFont("Helvetica-Oblique", 11)
-        box_hint = f"[ Draw & Color: {name} in '{chap_title}' ]" if "English" in lang else f"[ Iguhit at Kulayan: Si {name} sa '{chap_title}' ]"
-        c.drawCentredString(width / 2, height - 260, box_hint)
+        c.setStrokeColor(colors.HexColor("#475569"))
+        c.setLineWidth(2)
+        c.rect(box_x, box_y, box_w, box_h, fill=1, stroke=1)
+
+        img_reader = fetch_coloring_image(art_desc, idx * 101) if use_art else None
+        if img_reader:
+            c.drawImage(img_reader, box_x + 4, box_y + 4, width=box_w - 8, height=box_h - 8, preserveAspectRatio=True, anchor='c')
+        else:
+            c.setFillColor(colors.HexColor("#64748b"))
+            c.setFont("Helvetica-Oblique", 11)
+            c.drawCentredString(width / 2, box_y + (box_h / 2), f"[ Color & Draw: {chap_title} ]")
 
         # Story Paragraphs
         c.setFillColor(colors.HexColor("#0f172a"))
         c.setFont("Helvetica", 15)
-        y_pos = height - 405
+        y_pos = height - 415
         for para in body_text.splitlines():
             para = para.strip()
             if not para:
@@ -140,7 +165,7 @@ def build_pdf(name, child_age, story_theme, author, chapters, lang):
 
         c.setFont("Helvetica", 10)
         c.setFillColor(colors.gray)
-        c.drawCentredString(width / 2, 50, f"Page {idx + 1} • {name}'s Storybook")
+        c.drawCentredString(width / 2, 50, f"Page {idx + 1} • {name}'s Story & Coloring Book")
         c.showPage()
 
     # --- BONUS PAGE: NAME TRACING & WORD SEARCH ---
@@ -190,19 +215,19 @@ def build_pdf(name, child_age, story_theme, author, chapters, lang):
     buffer.seek(0)
     return buffer
 
-if st.button("✨ Generate Printable Storybook PDF", type="primary", use_container_width=True):
+if st.button("✨ Generate Printable Storybook & Coloring PDF", type="primary", use_container_width=True):
     if not api_key.strip():
         st.error("Palihug ibutang ang imong libre nga Google Gemini API Key sa ibabaw!")
     elif not child_name.strip():
         st.warning("Pagbutang og ngalan sa bata!")
     else:
-        with st.spinner(f"Gisulat na ang estorya ni {child_name} ug gi-layout ang PDF..."):
+        with st.spinner(f"Gisulat na ang estorya ug gi-drawing ang coloring pages ni {child_name} (20-30s)..."):
             try:
                 chapters = generate_story_chapters(api_key.strip(), child_name.strip(), age, theme, moral, language)
-                pdf_buf = build_pdf(child_name.strip(), age, theme, author_name.strip(), chapters, language)
-                file_name = f"{child_name.strip().lower()}_storybook.pdf"
+                pdf_buf = build_pdf(child_name.strip(), age, theme, author_name.strip(), chapters, language, include_art)
+                file_name = f"{child_name.strip().lower()}_storybook_coloring.pdf"
                 
-                st.success(f"Human na! ({len(chapters) + 2} Pages A4 Ready-to-Print PDF)")
+                st.success(f"Human na! ({len(chapters) + 2} Pages A4 Story & Coloring Book PDF)")
                 st.download_button(
                     label=f"⬇️ Download {file_name}",
                     data=pdf_buf,
@@ -212,3 +237,4 @@ if st.button("✨ Generate Printable Storybook PDF", type="primary", use_contain
                 )
             except Exception as e:
                 st.error(f"Naay error: {e}")
+                
