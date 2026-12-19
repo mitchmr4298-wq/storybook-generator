@@ -1,5 +1,4 @@
 streamlit
 google-genai
 reportlab
-Pillow
-requests
+svglib
