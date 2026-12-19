@@ -47,7 +47,7 @@ def generate_story_chapters(key, name, child_age, story_theme, lesson, lang):
     Do not include markdown symbols like ** or #.
     """
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=prompt
     )
     raw = response.text.strip()
