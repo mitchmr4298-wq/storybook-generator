@@ -3,11 +3,10 @@ import json
 import time
 import random
 import string
-import urllib.parse
-import requests
 import streamlit as st
 from PIL import Image, ImageOps
 from google import genai
+from google.genai import types
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 from reportlab.lib import colors
@@ -37,8 +36,7 @@ with col2:
 moral = st.text_input("Moral Lesson:", value="Being brave, kind, and helping others")
 author_name = st.text_input("Brand / Author Name sa Cover:", value="Little Wonders Press")
 
-def generate_story_chapters(key, name, child_age, story_theme, lesson, lang):
-    client = genai.Client(api_key=key)
+def generate_story_chapters(client, name, child_age, story_theme, lesson, lang):
     lang_inst = "Write in simple, engaging English suitable for a children's bedtime storybook." if "English" in lang else "Isulat sa simple, magaan, at nakakaaliw na Tagalog na pambata."
     
     prompt = f"""
@@ -50,7 +48,7 @@ def generate_story_chapters(key, name, child_age, story_theme, lesson, lang):
     Return ONLY a valid JSON array of 5 objects. Each object must have exact keys:
     "title": short chapter title without 'Chapter 1:' prefix (max 35 characters)
     "story": 2 engaging paragraphs (around 90 to 120 words total)
-    "art_prompt": simple 6-word visual description of cute cartoon characters for a kids coloring book (e.g. 'cute baby triceratops dinosaur smiling with leaves')
+    "art_prompt": simple visual description of cute cartoon characters for a kids coloring book page (e.g. 'cute baby triceratops dinosaur smiling next to a young explorer boy')
     """
     response = client.models.generate_content(
         model="gemini-3.5-flash-lite",
@@ -61,36 +59,49 @@ def generate_story_chapters(key, name, child_age, story_theme, lesson, lang):
     return data[:5]
 
 def make_pure_bw_coloring_art(pil_img):
-    # I-crop ang ubos nga 8% aron matangtang ang gamay nga watermark
-    w, h = pil_img.size
-    cropped = pil_img.crop((0, 0, w, int(h * 0.91)))
-    # Himoon nga grayscale ug i-autocontrast
-    gray = ImageOps.grayscale(cropped)
+    gray = ImageOps.grayscale(pil_img)
     gray = ImageOps.autocontrast(gray, cutoff=2)
-    # Pure black lines (0) ug pure white background (255) — walay grey!
-    bw = gray.point(lambda x: 0 if x < 175 else 255, '1')
+    bw = gray.point(lambda x: 0 if x < 180 else 255, '1')
     return bw.convert("RGB")
 
-def fetch_coloring_image(scene_desc, seed_num):
-    domain = ".".join(["image", "pollinations", "ai"])
-    full_prompt = f"minimalist kids coloring book page, {scene_desc}, thick clean black ink outlines on pure white background, vector coloring line art, white background, no shading, no dark background, no gray"
-    encoded = urllib.parse.quote(full_prompt)
-    
-    # Suwayan hangtod 2 ka beses kung ma-busy ang server
-    for attempt in range(2):
+def generate_gemini_coloring_image(client, scene_desc, aspect="16:9"):
+    full_prompt = (
+        f"Children's coloring book page illustration: {scene_desc}. "
+        "Thick clean black ink outlines on a 100% pure white background. "
+        "Cute simple cartoon line art for kids to color, no shading, no gray areas, no solid black fills, no text."
+    )
+    # Suwayan ang Imagen 3 o Gemini Flash Image gamit ang imong API key
+    for model_name in ["imagen-3.0-generate-002", "gemini-2.5-flash-image"]:
         try:
-            url = f"https://{domain}/prompt/{encoded}?width=800&height=520&seed={seed_num + attempt}&nologo=true"
-            resp = requests.get(url, timeout=30)
-            if resp.status_code == 200 and len(resp.content) > 5000:
-                raw_img = Image.open(io.BytesIO(resp.content)).convert("RGB")
-                clean_bw = make_pure_bw_coloring_art(raw_img)
-                return ImageReader(clean_bw)
+            if "imagen" in model_name:
+                res = client.models.generate_images(
+                    model=model_name,
+                    prompt=full_prompt,
+                    config=types.GenerateImagesConfig(
+                        number_of_images=1,
+                        aspect_ratio=aspect,
+                        output_mime_type="image/png"
+                    )
+                )
+                if res.generated_images:
+                    img_bytes = res.generated_images[0].image.image_bytes
+                    raw_img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+                    return ImageReader(make_pure_bw_coloring_art(raw_img))
+            else:
+                res = client.models.generate_content(
+                    model=model_name,
+                    contents=full_prompt,
+                    config=types.GenerateContentConfig(response_modalities=["IMAGE"])
+                )
+                for part in res.candidates[0].content.parts:
+                    if part.inline_data:
+                        raw_img = Image.open(io.BytesIO(part.inline_data.data)).convert("RGB")
+                        return ImageReader(make_pure_bw_coloring_art(raw_img))
         except Exception:
-            pass
-        time.sleep(2.5)
+            continue
     return None
 
-def build_pdf(name, child_age, story_theme, author, chapters, lang, progress_bar):
+def build_pdf(client, name, child_age, story_theme, author, chapters, lang, progress_bar):
     buffer = io.BytesIO()
     c = canvas.Canvas(buffer, pagesize=A4)
     width, height = A4
@@ -121,7 +132,7 @@ def build_pdf(name, child_age, story_theme, author, chapters, lang, progress_bar
 
     # Cover Coloring Art Box
     progress_bar.progress(0.15, text="Gi-drawing ang Cover Page illustration...")
-    cover_art = fetch_coloring_image(f"happy kid with {story_theme} cute characters group cover", 777)
+    cover_art = generate_gemini_coloring_image(client, f"a happy {child_age}-year-old child surrounded by cute {story_theme} characters, book cover composition", aspect="1:1")
     cov_x, cov_y, cov_w, cov_h = 70, height - 630, width - 140, 400
     c.setStrokeColor(colors.black)
     c.setLineWidth(2)
@@ -129,7 +140,6 @@ def build_pdf(name, child_age, story_theme, author, chapters, lang, progress_bar
     if cover_art:
         c.drawImage(cover_art, cov_x + 5, cov_y + 5, width=cov_w - 10, height=cov_h - 10, preserveAspectRatio=True, anchor='c')
 
-    # Age Badge & Publisher
     c.setFillColor(colors.HexColor("#1e3a8a"))
     c.setFont("Helvetica-Bold", 15)
     c.drawCentredString(width / 2, 115, f"SPECIALLY CREATED FOR AGE {child_age}")
@@ -141,7 +151,7 @@ def build_pdf(name, child_age, story_theme, author, chapters, lang, progress_bar
     # --- STORY + COLORING CHAPTER PAGES ---
     for idx, chap in enumerate(chapters, start=1):
         progress_bar.progress(0.15 + (idx * 0.15), text=f"Gi-drawing ang Chapter {idx} coloring picture...")
-        time.sleep(2)  # Likay sa rate limit para sigurado nga naay picture tanan!
+        time.sleep(1.5)
 
         chap_title = str(chap.get("title", f"Part {idx}")).strip()
         body_text = str(chap.get("story", "")).strip()
@@ -168,7 +178,7 @@ def build_pdf(name, child_age, story_theme, author, chapters, lang, progress_bar
         c.setLineWidth(2)
         c.rect(box_x, box_y, box_w, box_h, fill=1, stroke=1)
 
-        img_reader = fetch_coloring_image(art_desc, idx * 313)
+        img_reader = generate_gemini_coloring_image(client, art_desc, aspect="16:9")
         if img_reader:
             c.drawImage(img_reader, box_x + 4, box_y + 4, width=box_w - 8, height=box_h - 8, preserveAspectRatio=True, anchor='c')
         else:
@@ -217,11 +227,10 @@ def build_pdf(name, child_age, story_theme, author, chapters, lang, progress_bar
         c.drawString(75, y_trace, f"{name.upper()}    {name.upper()}")
         c.setStrokeColor(colors.HexColor("#94a3b8"))
         c.line(65, y_trace - 6, width - 65, y_trace - 6)
+        c.setFillColor(colors.black)
+        c.setFont("Helvetica-Bold", 14)
+        c.drawString(65, height - 380, f"2. Find Your Name ({name.upper()}) & Magic Words:")
 
-    c.setFillColor(colors.black)
-    c.setFont("Helvetica-Bold", 14)
-    c.drawString(65, height - 380, f"2. Find Your Name ({name.upper()}) & Magic Words:")
-    
     grid_size = 10
     grid = [[random.choice(string.ascii_uppercase) for _ in range(grid_size)] for _ in range(grid_size)]
     words = [name.upper()[:9], "BRAVE", "KIND", "MAGIC", "STAR"]
@@ -254,10 +263,11 @@ if st.button("✨ Generate Printable Storybook & Coloring PDF", type="primary", 
     else:
         pbar = st.progress(0.05, text="Gisulat na ang estorya ni Gemini...")
         try:
-            chapters = generate_story_chapters(api_key.strip(), child_name.strip(), age, theme, moral, language)
-            pdf_buf = build_pdf(child_name.strip(), age, theme, author_name.strip(), chapters, language, pbar)
+            client = genai.Client(api_key=api_key.strip())
+            chapters = generate_story_chapters(client, child_name.strip(), age, theme, moral, language)
+            pdf_buf = build_pdf(client, child_name.strip(), age, theme, author_name.strip(), chapters, language, pbar)
             file_name = f"{child_name.strip().lower()}_coloring_storybook.pdf"
-            
+
             st.success(f"Human na! ({len(chapters) + 2} Pages Pure Black & White Coloring Book PDF)")
             st.download_button(
                 label=f"⬇️ Download {file_name}",
