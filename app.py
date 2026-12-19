@@ -1,4 +1,5 @@
 import io
+import json
 import random
 import string
 import streamlit as st
@@ -42,17 +43,17 @@ def generate_story_chapters(key, name, child_age, story_theme, lesson, lang):
     Moral Lesson: {lesson}
     {lang_inst}
 
-    Format STRICTLY as 5 chapters separated by '---CHAPTER---'.
-    Each chapter must have a short Title on the first line, followed by 2 short, vivid paragraphs (around 80-110 words per chapter).
-    Do not include markdown symbols like ** or #.
+    Return ONLY a valid JSON array of 5 objects. Each object must have exact keys:
+    "title": short chapter title without 'Chapter 1:' prefix (max 35 characters)
+    "story": 2 engaging paragraphs (around 90 to 120 words total)
     """
     response = client.models.generate_content(
         model="gemini-3.5-flash-lite",
-        contents=prompt
+        contents=prompt,
+        config={"response_mime_type": "application/json"}
     )
-    raw = response.text.strip()
-    chapters = [c.strip() for c in raw.split("---CHAPTER---") if c.strip()]
-    return chapters[:5]
+    data = json.loads(response.text.strip())
+    return data[:5]
 
 def build_pdf(name, child_age, story_theme, author, chapters, lang):
     buffer = io.BytesIO()
@@ -68,7 +69,7 @@ def build_pdf(name, child_age, story_theme, author, chapters, lang):
     c.rect(30, 30, width - 60, height - 60, fill=0, stroke=1)
 
     c.setFillColor(colors.HexColor("#facc15"))
-    c.setFont("Helvetica-Bold", 28)
+    c.setFont("Helvetica-Bold", 26)
     title_top = "THE MAGICAL ADVENTURE OF" if "English" in lang else "ANG MAHIWAGANG KWENTO NI"
     c.drawCentredString(width / 2, height - 180, title_top)
 
@@ -94,9 +95,8 @@ def build_pdf(name, child_age, story_theme, author, chapters, lang):
 
     # --- STORY CHAPTER PAGES ---
     for idx, chap in enumerate(chapters, start=1):
-        lines = [l.strip() for l in chap.splitlines() if l.strip()]
-        chap_title = lines[0] if lines else f"Chapter {idx}"
-        body_text = "\n\n".join(lines[1:]) if len(lines) > 1 else chap
+        chap_title = str(chap.get("title", f"Part {idx}")).strip()
+        body_text = str(chap.get("story", "")).strip()
 
         c.setFillColor(colors.HexColor("#fffbeb"))
         c.rect(0, 0, width, height, fill=1, stroke=0)
@@ -110,23 +110,29 @@ def build_pdf(name, child_age, story_theme, author, chapters, lang):
 
         c.setFillColor(colors.HexColor("#1e293b"))
         c.setFont("Helvetica-Bold", 22)
-        c.drawCentredString(width / 2, height - 115, chap_title[:45])
+        c.drawCentredString(width / 2, height - 115, chap_title[:42])
 
+        # Coloring & Drawing Frame
+        c.setFillColor(colors.white)
         c.setStrokeColor(colors.HexColor("#94a3b8"))
         c.setLineWidth(1.5)
-        c.rect(75, height - 370, width - 150, 220, fill=0, stroke=1)
+        c.rect(75, height - 360, width - 150, 210, fill=1, stroke=1)
         c.setFillColor(colors.HexColor("#64748b"))
         c.setFont("Helvetica-Oblique", 11)
-        box_hint = f"[ Draw & Color Scene: {name} in Chapter {idx}! ]" if "English" in lang else f"[ Iguhit at Kulayan: Si {name} sa Kabanata {idx}! ]"
-        c.drawCentredString(width / 2, height - 265, box_hint)
+        box_hint = f"[ Draw & Color: {name} in '{chap_title}' ]" if "English" in lang else f"[ Iguhit at Kulayan: Si {name} sa '{chap_title}' ]"
+        c.drawCentredString(width / 2, height - 260, box_hint)
 
+        # Story Paragraphs
         c.setFillColor(colors.HexColor("#0f172a"))
         c.setFont("Helvetica", 15)
-        y_pos = height - 415
-        for para in body_text.split("\n\n"):
+        y_pos = height - 405
+        for para in body_text.splitlines():
+            para = para.strip()
+            if not para:
+                continue
             wrapped = simpleSplit(para, "Helvetica", 15, width - 150)
             for wline in wrapped:
-                if y_pos < 70:
+                if y_pos < 75:
                     break
                 c.drawString(75, y_pos, wline)
                 y_pos -= 24
